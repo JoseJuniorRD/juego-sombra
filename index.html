@@ -6,8 +6,12 @@ body{margin:0;background:#4a2c6b;color:#fff;font-family:sans-serif;text-align:ce
 canvas{max-width:100%;max-height:75vh;background:#f2a45c}
 button{font-size:22px;padding:16px 32px;margin:12px;border:0;border-radius:12px}
 p{margin:8px}
+#enlace{font-size:20px;font-weight:bold;background:#b3261e;padding:10px}
+#enlace.ok{background:#1e7d32}
+input{font-size:20px;padding:10px;width:60%;text-align:center}
 </style>
 <p id="enlace">Sin conectar con la PC</p>
+<div id="manual" hidden><input id="codigo" placeholder="Código de la PC" maxlength="10" autocapitalize="off"><button id="usar">Conectar</button></div>
 <p id="estado">Toca el botón y permite la cámara</p>
 <button id="iniciar">Iniciar cámara</button>
 <canvas id="vista"></canvas>
@@ -24,29 +28,33 @@ const MODELOS = 'https://storage.googleapis.com/mediapipe-models';
 const $ = id => document.getElementById(id);
 const estado = t => $('estado').textContent = t;
 const video = $('video'), vista = $('vista'), g = vista.getContext('2d');
-const clave = location.hash.slice(1);
+let clave = location.hash.slice(1) || localStorage.getItem('codigo') || '';
 let conexion = null;
 let manosIA, cuerpoIA, anterior = 0, dir = 0, ultimoT = -1;
 
-const enlace = t => $('enlace').textContent = t;
+const enlace = t => { $('enlace').textContent = t; $('enlace').className = t.includes('✔') ? 'ok' : ''; };
 function conectar() {
-  if (!/^[0-9a-f]{10}$/.test(clave)) return enlace('Escanea el QR de la PC.');
+  if (!/^[0-9a-f]{10}$/.test(clave)) { $('manual').hidden = false; return enlace('PC no enlazada: escribe el código que sale en la PC'); }
+  $('manual').hidden = true;
+  localStorage.setItem('codigo', clave);
   enlace('Conectando con la PC...');
   const peer = new Peer();
   let reintento = false;
   const otraVez = () => {
     if (reintento) return;
-    reintento = true; conexion = null; enlace('Reconectando...');
+    reintento = true; conexion = null; enlace('No encuentro la PC, reintentando...');
+    $('manual').hidden = false;
     setTimeout(() => { peer.destroy(); conectar(); }, 3000);
   };
   peer.on('open', () => {
     const c = peer.connect('sombra-' + clave, { serialization: 'json' });
-    c.on('open', () => { conexion = c; enlace('Conectado con la PC ✔'); });
+    c.on('open', () => { conexion = c; $('manual').hidden = true; enlace('Conectado con la PC ✔'); });
     c.on('close', otraVez);
     setTimeout(() => { if (!c.open) otraVez(); }, 10000);
   });
   peer.on('error', otraVez);
 }
+$('usar').onclick = () => { clave = $('codigo').value.trim().toLowerCase(); conectar(); };
 window.Peer ? conectar() : enlace('Sin internet.');
 
 $('iniciar').onclick = async () => {
@@ -85,6 +93,24 @@ const esPuno = p => [[8,6],[12,10],[16,14],[20,18]].filter(([punta, medio]) => d
 const redondo = n => Math.round(n * 100) / 100;
 const unidad = (a, b) => { const d = dist(a, b) || 1; return [redondo((b.x - a.x) / d), redondo((b.y - a.y) / d)]; };
 
+// Filtro "One Euro": quieto = muy suave, movimiento rapido = sin retraso
+const memoria = {}, ultimoBrazo = [null, null];
+const alfa = (corte, dt) => 1 / (1 + 1 / (2 * Math.PI * corte * dt));
+function estable(nombre, puntos, t) {
+  let m = memoria[nombre];
+  if (!m || t - m.t > 500) m = memoria[nombre] = { t, p: puntos.map(q => ({ x: q.x, y: q.y, vx: 0, vy: 0 })) };
+  const dt = Math.max((t - m.t) / 1000, 1 / 60); m.t = t;
+  return puntos.map((q, i) => {
+    const a = m.p[i];
+    for (const [e, v] of [['x', 'vx'], ['y', 'vy']]) {
+      a[v] += (((q[e] - a[e]) / dt) - a[v]) * alfa(1, dt);
+      // temblor de menos de 1.5 px se ignora
+      if (Math.abs(q[e] - a[e]) > 1.5) a[e] += (q[e] - a[e]) * alfa(.7 + .03 * Math.abs(a[v]), dt);
+    }
+    return { x: a.x, y: a.y, v: q.v };
+  });
+}
+
 // Dibuja solo lineas (nunca tu imagen)
 function trazo(p, ids) {
   g.beginPath(); ids.forEach((i, n) => n ? g.lineTo(p[i].x, p[i].y) : g.moveTo(p[i].x, p[i].y)); g.stroke();
@@ -103,6 +129,7 @@ function cuadro() {
 
   let cuerpo = null;
   cuerpoIA.detectForVideo(video, ahora, r => { if (r.landmarks[0]) cuerpo = r.landmarks[0].map(espejo); });
+  if (cuerpo) cuerpo = estable('cuerpo', cuerpo, ahora);
 
   // brazos[0] = izquierdo, brazos[1] = derecho
   const brazos = [null, null];
@@ -124,16 +151,22 @@ function cuadro() {
   let izq = false, der = false;
   g.lineWidth = 4;
   for (const mano of manosIA.detectForVideo(video, ahora).landmarks) {
-    const p = mano.map(espejo);
-    for (const dedo of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]]) trazo(p, dedo);
+    const crudo = mano.map(espejo);
     const l = cuerpo
-      ? (dist(p[0], cuerpo[15]) < dist(p[0], cuerpo[16]) ? 0 : 1)
-      : (p[9].x < w / 2 ? 0 : 1);
+      ? (dist(crudo[0], cuerpo[15]) < dist(crudo[0], cuerpo[16]) ? 0 : 1)
+      : (crudo[9].x < w / 2 ? 0 : 1);
+    const p = estable('mano' + l, crudo, ahora);
+    for (const dedo of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]]) trazo(p, dedo);
     if (esPuno(p)) l ? der = true : izq = true;
     const palma = dist(p[0], p[9]) || 1;
     brazos[l] ||= { a: [l ? .4 : -.4, .92], b: [0, -1], mano: null };
     brazos[l].mano = p.map(q => [redondo((q.x - p[0].x) / palma), redondo((q.y - p[0].y) / palma)]);
   }
+  // si un brazo se pierde un instante, mantener la ultima postura
+  brazos.forEach((br, l) => {
+    if (br) ultimoBrazo[l] = { br, t: ahora };
+    else if (ultimoBrazo[l] && ahora - ultimoBrazo[l].t < 600) brazos[l] = ultimoBrazo[l].br;
+  });
   const lectura = der - izq;
   if (lectura === anterior) dir = lectura; // dos cuadros iguales para evitar falsos
   anterior = lectura;
