@@ -11,7 +11,7 @@ p{margin:8px}
 input{font-size:20px;padding:10px;width:60%;text-align:center}
 </style>
 <p id="enlace">Sin conectar con la PC</p>
-<div id="manual" hidden><input id="codigo" placeholder="Código de la PC" maxlength="10" autocapitalize="off"><button id="usar">Conectar</button></div>
+<div id="manual" hidden><input id="codigo" placeholder="Código (4 números)" maxlength="4" inputmode="numeric"><button id="usar">Conectar</button></div>
 <p id="estado">Toca el botón y permite la cámara</p>
 <button id="iniciar">Iniciar cámara</button>
 <canvas id="vista"></canvas>
@@ -33,26 +33,30 @@ let conexion = null;
 let manosIA, cuerpoIA, anterior = 0, dir = 0, ultimoT = -1;
 
 const enlace = t => { $('enlace').textContent = t; $('enlace').className = t.includes('✔') ? 'ok' : ''; };
+let peer = null, espera = 0, intento = 0;
 function conectar() {
-  if (!/^[0-9a-f]{10}$/.test(clave)) { $('manual').hidden = false; return enlace('PC no enlazada: escribe el código que sale en la PC'); }
-  $('manual').hidden = true;
+  const yo = ++intento; // cancela intentos anteriores
+  clearTimeout(espera);
+  peer?.destroy(); conexion = null;
+  if (!/^\d{4}$/.test(clave)) { $('manual').hidden = false; return enlace('Escribe el código de 4 números de la PC'); }
   localStorage.setItem('codigo', clave);
-  enlace('Conectando con la PC...');
-  const peer = new Peer();
-  let reintento = false;
-  const otraVez = () => {
-    if (reintento) return;
-    reintento = true; conexion = null; enlace('No encuentro la PC, reintentando...');
-    $('manual').hidden = false;
-    setTimeout(() => { peer.destroy(); conectar(); }, 3000);
+  enlace('Conectando con la PC (código ' + clave + ')...');
+  peer = new Peer();
+  const fallar = motivo => {
+    if (yo !== intento) return;
+    intento++; conexion = null;
+    enlace(motivo); $('manual').hidden = false;
+    espera = setTimeout(conectar, 5000);
   };
   peer.on('open', () => {
-    const c = peer.connect('sombra-' + clave, { serialization: 'json' });
-    c.on('open', () => { conexion = c; $('manual').hidden = true; enlace('Conectado con la PC ✔'); });
-    c.on('close', otraVez);
-    setTimeout(() => { if (!c.open) otraVez(); }, 10000);
+    const c = peer.connect('jsombra-' + clave, { serialization: 'json' });
+    c.on('open', () => { if (yo !== intento) return; clearTimeout(espera); conexion = c; $('manual').hidden = true; enlace('Conectado con la PC ✔'); });
+    c.on('close', () => fallar('Se cortó la conexión'));
+    espera = setTimeout(() => fallar('La PC responde pero la red bloquea la conexión directa (error A)'), 12000);
   });
-  peer.on('error', otraVez);
+  peer.on('error', e => fallar(e.type === 'peer-unavailable'
+    ? 'No hay ningún juego con ese código. ¿Está abierto en la PC? (error B)'
+    : 'Esta red no llega al servicio de enlace (error ' + e.type + ')'));
 }
 $('usar').onclick = () => { clave = $('codigo').value.trim().toLowerCase(); conectar(); };
 window.Peer ? conectar() : enlace('Sin internet.');
@@ -70,10 +74,11 @@ $('iniciar').onclick = async () => {
     const crear = async delegate => {
     manosIA = await HandLandmarker.createFromOptions(archivos, {
       baseOptions: { modelAssetPath: MODELOS + '/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate },
-      runningMode: 'VIDEO', numHands: 2 });
+      runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .6, minHandPresenceConfidence: .6 });
     cuerpoIA = await PoseLandmarker.createFromOptions(archivos, {
       baseOptions: { modelAssetPath: MODELOS + '/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', delegate },
-      runningMode: 'VIDEO', numPoses: 1 });
+      runningMode: 'VIDEO', numPoses: 1,
+      minPoseDetectionConfidence: .65, minPosePresenceConfidence: .65, minTrackingConfidence: .6 });
     };
     estado('Cargando detector (paso 2)...');
     await crear('GPU').catch(() => crear('CPU'));
@@ -129,6 +134,8 @@ function cuadro() {
 
   let cuerpo = null;
   cuerpoIA.detectForVideo(video, ahora, r => { if (r.landmarks[0]) cuerpo = r.landmarks[0].map(espejo); });
+  // solo cuenta como persona si se ven bien los dos hombros
+  if (cuerpo && (cuerpo[11].v < .7 || cuerpo[12].v < .7)) cuerpo = null;
   if (cuerpo) cuerpo = estable('cuerpo', cuerpo, ahora);
 
   // brazos[0] = izquierdo, brazos[1] = derecho
@@ -136,9 +143,11 @@ function cuadro() {
   let cabeza = 0, caraXY = [0, 0];
   if (cuerpo) {
     [[11,13,15], [12,14,16]].forEach(([hombro, codo, muneca], l) => {
-      if (cuerpo[codo].v > .4) brazos[l] = { a: unidad(cuerpo[hombro], cuerpo[codo]), b: unidad(cuerpo[codo], cuerpo[muneca]), mano: null };
+      if (cuerpo[codo].v > .5) brazos[l] = { a: unidad(cuerpo[hombro], cuerpo[codo]), b: unidad(cuerpo[codo], cuerpo[muneca]), mano: null };
     });
-    trazo(cuerpo, [15,13,11,12,14,16]);
+    // dibujar solo las partes que de verdad se ven
+    trazo(cuerpo, [11,12]);
+    for (const [a, b] of [[11,13],[13,15],[12,14],[14,16]]) if (cuerpo[a].v > .5 && cuerpo[b].v > .5) trazo(cuerpo, [a, b]);
     // cabeza: posicion de la nariz respecto a los hombros (0,0 = centrada y derecha)
     const nariz = cuerpo[0], pecho = { x: (cuerpo[11].x + cuerpo[12].x) / 2, y: (cuerpo[11].y + cuerpo[12].y) / 2 };
     const ancho = dist(cuerpo[11], cuerpo[12]) || 1;
