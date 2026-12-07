@@ -110,7 +110,7 @@ const redondo = n => Math.round(n * 100) / 100;
 const unidad = (a, b) => { const d = dist(a, b) || 1; return [redondo((b.x - a.x) / d), redondo((b.y - a.y) / d)]; };
 
 // Filtro "One Euro": quieto = muy suave, movimiento rapido = sin retraso
-const memoria = {}, ultimoBrazo = [null, null];
+const memoria = {}, ultimoBrazo = [null, null], ultimaMano = [null, null];
 const alfa = (corte, dt) => 1 / (1 + 1 / (2 * Math.PI * corte * dt));
 function estable(nombre, puntos, t) {
   let m = memoria[nombre];
@@ -170,17 +170,37 @@ function cuadro() {
   }
 
   g.lineWidth = 4;
-  for (const mano of manosIA.detectForVideo(video, ahora).landmarks) {
-    const crudo = mano.map(espejo);
-    const l = cuerpo
-      ? (dist(crudo[0], cuerpo[15]) < dist(crudo[0], cuerpo[16]) ? 0 : 1)
-      : (crudo[9].x < w / 2 ? 0 : 1);
+  const anchoCuerpo = cuerpo ? dist(cuerpo[11], cuerpo[12]) || 1 : 0;
+  let manos = manosIA.detectForVideo(video, ahora).landmarks.map(m => m.map(espejo));
+  // descartar manos falsas: lejos de las dos muñecas del cuerpo
+  if (cuerpo) manos = manos.filter(m => [15, 16].some(i => cuerpo[i].v < .6 || dist(m[0], cuerpo[i]) < anchoCuerpo * 1.1));
+  // repartir: cada mano va a un solo brazo, nunca las dos al mismo
+  const costo = (m, l) => cuerpo ? dist(m[0], cuerpo[15 + l]) : (l ? w - m[0].x : m[0].x);
+  const reparto = [null, null];
+  if (manos.length > 1) {
+    const [a, b] = manos, derecho = costo(a, 0) + costo(b, 1) <= costo(a, 1) + costo(b, 0);
+    reparto[0] = derecho ? a : b; reparto[1] = derecho ? b : a;
+  } else if (manos.length) reparto[costo(manos[0], 0) <= costo(manos[0], 1) ? 0 : 1] = manos[0];
+
+  reparto.forEach((crudo, l) => {
+    if (!crudo) return;
     const p = estable('mano' + l, crudo, ahora);
     for (const dedo of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]]) trazo(p, dedo);
-    const palma = dist(p[0], p[9]) || 1;
+    // tamaño de referencia estable aunque la mano apunte a la camara
+    const talla = Math.max(dist(p[0], p[9]), dist(p[5], p[17]) * 1.4, anchoCuerpo * .22) || 1;
+    const forma = p.map(q => {
+      const x = (q.x - p[0].x) / talla, y = (q.y - p[0].y) / talla, largo = Math.max(1, Math.hypot(x, y) / 2.2);
+      return [redondo(x / largo), redondo(y / largo)];
+    });
+    ultimaMano[l] = { forma, t: ahora };
     brazos[l] ||= { a: [l ? .4 : -.4, .92], b: [0, -1], mano: null };
-    brazos[l].mano = p.map(q => [redondo((q.x - p[0].x) / palma), redondo((q.y - p[0].y) / palma)]);
-  }
+    // el antebrazo apunta a la mano real, mas precisa que la muñeca del cuerpo
+    if (cuerpo && cuerpo[13 + l].v > .5) brazos[l].b = unidad(cuerpo[13 + l], p[0]);
+  });
+  // si los dedos se pierden un instante, conservar la ultima forma
+  brazos.forEach((br, l) => {
+    if (br && ultimaMano[l] && ahora - ultimaMano[l].t < 350) br.mano = ultimaMano[l].forma;
+  });
   // si un brazo se pierde un instante, mantener la ultima postura
   brazos.forEach((br, l) => {
     if (br) ultimoBrazo[l] = { br, t: ahora };
