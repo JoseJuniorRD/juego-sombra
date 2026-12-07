@@ -89,9 +89,9 @@ $('iniciar').onclick = async () => {
       baseOptions: { modelAssetPath: MODELOS + '/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate },
       runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .6, minHandPresenceConfidence: .6 });
     cuerpoIA = await PoseLandmarker.createFromOptions(archivos, {
-      baseOptions: { modelAssetPath: MODELOS + '/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', delegate },
+      baseOptions: { modelAssetPath: MODELOS + '/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task', delegate },
       runningMode: 'VIDEO', numPoses: 1,
-      minPoseDetectionConfidence: .65, minPosePresenceConfidence: .65, minTrackingConfidence: .6 });
+      minPoseDetectionConfidence: .6, minPosePresenceConfidence: .5, minTrackingConfidence: .4 });
     };
     estado('Cargando detector (paso 2)...');
     await crear('GPU').catch(() => crear('CPU'));
@@ -110,6 +110,7 @@ const redondo = n => Math.round(n * 100) / 100;
 const unidad = (a, b) => { const d = dist(a, b) || 1; return [redondo((b.x - a.x) / d), redondo((b.y - a.y) / d)]; };
 
 // Filtro "One Euro": quieto = muy suave, movimiento rapido = sin retraso
+let ultimoCuerpo = null, vistoCuerpo = -1e9;
 const memoria = {}, ultimoBrazo = [null, null], ultimaMano = [null, null];
 const alfa = (corte, dt) => 1 / (1 + 1 / (2 * Math.PI * corte * dt));
 function estable(nombre, puntos, t) {
@@ -139,16 +140,19 @@ function cuadro() {
   const ahora = performance.now();
   const w = 320, h = Math.round(w * video.videoHeight / video.videoWidth);
   // al girar o voltear cambia el tamaño: empezar el suavizado de nuevo
-  if (vista.width !== w || vista.height !== h) { vista.width = w; vista.height = h; for (const n in memoria) delete memoria[n]; }
+  if (vista.width !== w || vista.height !== h) { vista.width = w; vista.height = h; for (const n in memoria) delete memoria[n]; ultimoCuerpo = null; vistoCuerpo = -1e9; }
   const espejo = q => ({ x: (1 - q.x) * w, y: q.y * h, v: q.visibility });
   g.clearRect(0, 0, w, h);
   g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 6;
 
   let cuerpo = null;
   cuerpoIA.detectForVideo(video, ahora, r => { if (r.landmarks[0]) cuerpo = r.landmarks[0].map(espejo); });
-  // solo cuenta como persona si se ven bien los dos hombros
-  if (cuerpo && (cuerpo[11].v < .7 || cuerpo[12].v < .7)) cuerpo = null;
-  if (cuerpo) cuerpo = estable('cuerpo', cuerpo, ahora);
+  // para empezar a verte exige hombros claros; ya viendote, aguanta que los tapes con las manos
+  const minimo = ahora - vistoCuerpo < 1200 ? .2 : .65;
+  if (cuerpo && (cuerpo[11].v < minimo || cuerpo[12].v < minimo)) cuerpo = null;
+  const guardado = !cuerpo && ahora - vistoCuerpo < 1000; // perdido un instante
+  if (cuerpo) { cuerpo = estable('cuerpo', cuerpo, ahora); ultimoCuerpo = cuerpo; vistoCuerpo = ahora; }
+  else if (guardado) cuerpo = ultimoCuerpo;
 
   // brazos[0] = izquierdo, brazos[1] = derecho
   const brazos = [null, null];
@@ -173,7 +177,7 @@ function cuadro() {
   const anchoCuerpo = cuerpo ? dist(cuerpo[11], cuerpo[12]) || 1 : 0;
   let manos = manosIA.detectForVideo(video, ahora).landmarks.map(m => m.map(espejo));
   // descartar manos falsas: lejos de las dos muñecas del cuerpo
-  if (cuerpo) manos = manos.filter(m => [15, 16].some(i => cuerpo[i].v < .6 || dist(m[0], cuerpo[i]) < anchoCuerpo * 1.1));
+  if (cuerpo && !guardado) manos = manos.filter(m => [15, 16].some(i => cuerpo[i].v < .6 || dist(m[0], cuerpo[i]) < anchoCuerpo * 1.1));
   // repartir: cada mano va a un solo brazo, nunca las dos al mismo
   const costo = (m, l) => cuerpo ? dist(m[0], cuerpo[15 + l]) : (l ? w - m[0].x : m[0].x);
   const reparto = [null, null];
@@ -204,7 +208,7 @@ function cuadro() {
   // si un brazo se pierde un instante, mantener la ultima postura
   brazos.forEach((br, l) => {
     if (br) ultimoBrazo[l] = { br, t: ahora };
-    else if (ultimoBrazo[l] && ahora - ultimoBrazo[l].t < 600) brazos[l] = ultimoBrazo[l].br;
+    else if (ultimoBrazo[l] && ahora - ultimoBrazo[l].t < 900) brazos[l] = ultimoBrazo[l].br;
   });
   estado(cuerpo ? 'Te veo ✔' : 'No veo a nadie');
 
