@@ -106,12 +106,18 @@ function cuadro() {
 
   // brazos[0] = izquierdo, brazos[1] = derecho
   const brazos = [null, null];
-  let cabeza = 0;
+  let cabeza = 0, caraXY = [0, 0];
   if (cuerpo) {
     [[11,13,15], [12,14,16]].forEach(([hombro, codo, muneca], l) => {
       if (cuerpo[codo].v > .4) brazos[l] = { a: unidad(cuerpo[hombro], cuerpo[codo]), b: unidad(cuerpo[codo], cuerpo[muneca]), mano: null };
     });
     trazo(cuerpo, [15,13,11,12,14,16]);
+    // cabeza: posicion de la nariz respecto a los hombros (0,0 = centrada y derecha)
+    const nariz = cuerpo[0], pecho = { x: (cuerpo[11].x + cuerpo[12].x) / 2, y: (cuerpo[11].y + cuerpo[12].y) / 2 };
+    const ancho = dist(cuerpo[11], cuerpo[12]) || 1;
+    caraXY = [redondo((nariz.x - pecho.x) / ancho), redondo((nariz.y - pecho.y) / ancho + .65)];
+    g.beginPath(); g.moveTo(pecho.x, h); g.lineTo(pecho.x, pecho.y); g.lineTo(nariz.x, nariz.y); g.stroke();
+    g.fillStyle = '#000'; g.beginPath(); g.arc(nariz.x, nariz.y, ancho * .22, 0, 7); g.fill();
     cabeza = redondo(Math.atan2(cuerpo[7].y - cuerpo[8].y, Math.abs(cuerpo[7].x - cuerpo[8].x)) * (cuerpo[7].x < cuerpo[8].x ? -1 : 1));
   }
 
@@ -134,7 +140,7 @@ function cuadro() {
   estado(dir > 0 ? 'Caminando a la derecha ➡' : dir < 0 ? '⬅ Caminando a la izquierda' : 'Quieto (cierra un puño para caminar)');
 
   // no acumular mensajes si la red va lenta
-  if (conexion?.open && conexion.dataChannel.bufferedAmount < 16000) conexion.send({ dir, brazos, cabeza });
+  if (conexion?.open && conexion.dataChannel.bufferedAmount < 16000) conexion.send({ dir, brazos, cabeza, cara: caraXY });
 }
 </script>
 </html>
