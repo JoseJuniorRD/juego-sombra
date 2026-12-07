@@ -72,6 +72,7 @@ async function abrirCamara() {
 }
 $('voltear').onclick = async () => {
   lado = lado === 'user' ? 'environment' : 'user';
+  referencia = { suma: 0, n: 0 };
   await abrirCamara().catch(e => estado('No se pudo voltear: ' + e.message));
 };
 
@@ -121,6 +122,8 @@ function codoEstimado(hombro, mano, tramo, l) {
   if (nx * (l ? 1 : -1) + ny * .5 < 0) { nx = -nx; ny = -ny; } // doblar hacia fuera y abajo
   return { x: hombro.x + dx / 2 + nx * alto, y: hombro.y + dy / 2 + ny * alto };
 }
+// distancia: ancho de hombros comparado con el de los primeros segundos
+let referencia = { suma: 0, n: 0 }, cerca = 1;
 const memoria = {}, ultimoBrazo = [null, null], ultimaMano = [null, null];
 const alfa = (corte, dt) => 1 / (1 + 1 / (2 * Math.PI * corte * dt));
 function estable(nombre, puntos, t) {
@@ -150,9 +153,11 @@ function cuadro() {
   const ahora = performance.now();
   const w = 320, h = Math.round(w * video.videoHeight / video.videoWidth);
   // al girar o voltear cambia el tamaño: empezar el suavizado de nuevo
-  if (vista.width !== w || vista.height !== h) { vista.width = w; vista.height = h; for (const n in memoria) delete memoria[n]; ultimoCuerpo = null; vistoCuerpo = -1e9; }
+  if (vista.width !== w || vista.height !== h) { vista.width = w; vista.height = h; for (const n in memoria) delete memoria[n]; ultimoCuerpo = null; vistoCuerpo = -1e9; referencia = { suma: 0, n: 0 }; }
   const espejo = q => ({ x: (1 - q.x) * w, y: q.y * h, v: q.visibility });
+  g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, w, h);
+  g.setTransform(1, 0, 0, 1, 0, -h * .12); // dibujar el stickman un poco mas arriba
   g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 6;
 
   if (lento < 70 || ++turno % 2 || !poseCruda) {
@@ -180,8 +185,12 @@ function cuadro() {
     // cabeza: posicion de la nariz respecto a los hombros (0,0 = centrada y derecha)
     const nariz = cuerpo[0], pecho = { x: (cuerpo[11].x + cuerpo[12].x) / 2, y: (cuerpo[11].y + cuerpo[12].y) / 2 };
     const ancho = dist(cuerpo[11], cuerpo[12]) || 1;
+    if (!guardado) {
+      if (referencia.n < 30) { referencia.suma += ancho; referencia.n++; }
+      cerca = redondo(ancho / (referencia.suma / referencia.n));
+    }
     caraXY = [redondo((nariz.x - pecho.x) / ancho), redondo((nariz.y - pecho.y) / ancho + .65)];
-    g.beginPath(); g.moveTo(pecho.x, h); g.lineTo(pecho.x, pecho.y); g.lineTo(nariz.x, nariz.y); g.stroke();
+    g.beginPath(); g.moveTo(pecho.x, h * 1.12); g.lineTo(pecho.x, pecho.y); g.lineTo(nariz.x, nariz.y); g.stroke();
     g.fillStyle = '#000'; g.beginPath(); g.arc(nariz.x, nariz.y, ancho * .22, 0, 7); g.fill();
     cabeza = redondo(Math.atan2(cuerpo[7].y - cuerpo[8].y, Math.abs(cuerpo[7].x - cuerpo[8].x)) * (cuerpo[7].x < cuerpo[8].x ? -1 : 1));
     // si las manos tapan la cara, conservar la ultima posicion
@@ -238,7 +247,7 @@ function cuadro() {
   lento += (performance.now() - ahora - lento) * .1;
 
   // no acumular mensajes si la red va lenta
-  if (conexion?.open && conexion.dataChannel.bufferedAmount < 16000) conexion.send({ brazos, cabeza, cara: caraXY });
+  if (conexion?.open && conexion.dataChannel.bufferedAmount < 16000) conexion.send({ brazos, cabeza, cara: caraXY, cerca });
 }
 </script>
 </html>
