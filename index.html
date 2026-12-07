@@ -114,6 +114,7 @@ const unidad = (a, b) => { const d = dist(a, b) || 1; return [redondo((b.x - a.x
 let ultimoCuerpo = null, vistoCuerpo = -1e9;
 let ultimaCabeza = { cabeza: 0, cara: [0, 0] }, poseCruda = null, lento = 0, turno = 0;
 const rastro = [null, null]; // ultima posicion de cada mano
+const manoVista = [null, null], articulacion = {}; // para lo que quede tapado
 // si el codo no se ve, calcularlo a partir del hombro y la mano
 function codoEstimado(hombro, mano, tramo, l) {
   const dx = mano.x - hombro.x, dy = mano.y - hombro.y, d = Math.hypot(dx, dy) || 1;
@@ -153,7 +154,7 @@ function cuadro() {
   const ahora = performance.now();
   const w = 320, h = Math.round(w * video.videoHeight / video.videoWidth);
   // al girar o voltear cambia el tamaño: empezar el suavizado de nuevo
-  if (vista.width !== w || vista.height !== h) { vista.width = w; vista.height = h; for (const n in memoria) delete memoria[n]; ultimoCuerpo = null; vistoCuerpo = -1e9; referencia = { suma: 0, n: 0 }; }
+  if (vista.width !== w || vista.height !== h) { vista.width = w; vista.height = h; for (const n in memoria) delete memoria[n]; for (const n in articulacion) delete articulacion[n]; manoVista.fill(null); rastro.fill(null); ultimoCuerpo = null; vistoCuerpo = -1e9; referencia = { suma: 0, n: 0 }; }
   const espejo = q => ({ x: (1 - q.x) * w, y: q.y * h, v: q.visibility });
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, w, h);
@@ -171,6 +172,15 @@ function cuadro() {
   const guardado = !cuerpo && ahora - vistoCuerpo < 1000; // perdido un instante
   if (cuerpo) { cuerpo = estable('cuerpo', cuerpo, ahora); ultimoCuerpo = cuerpo; vistoCuerpo = ahora; }
   else if (guardado) cuerpo = ultimoCuerpo;
+
+  // codo o muñeca tapados: quedan donde se vieron por ultima vez
+  if (cuerpo) {
+    cuerpo = cuerpo.slice();
+    for (const i of [13, 14, 15, 16]) {
+      if (cuerpo[i].v > .5) articulacion[i] = { x: cuerpo[i].x, y: cuerpo[i].y, t: ahora };
+      else if (articulacion[i] && ahora - articulacion[i].t < 2500) cuerpo[i] = { x: articulacion[i].x, y: articulacion[i].y, v: .55 };
+    }
+  }
 
   // brazos[0] = izquierdo, brazos[1] = derecho
   const brazos = [null, null];
@@ -212,10 +222,21 @@ function cuadro() {
     reparto[0] = derecho ? a : b; reparto[1] = derecho ? b : a;
   } else if (manos.length) reparto[costo(manos[0], 0) <= costo(manos[0], 1) ? 0 : 1] = manos[0];
 
+  // una mano detras de la otra no se ve: se mantiene donde estaba mientras siga tapada
+  const tapada = [false, false];
+  [0, 1].forEach(l => {
+    const antes = manoVista[l], otra = reparto[1 - l];
+    if (reparto[l] || !antes) return;
+    const encima = otra && dist(otra[9], antes.p[9]) < (anchoCuerpo || w * .3) * .9;
+    if (encima) antes.hasta = ahora + 1200;
+    if (ahora < antes.hasta && ahora - antes.t < 6000) { reparto[l] = antes.p; tapada[l] = true; }
+  });
+
   reparto.forEach((crudo, l) => {
     if (!crudo) return;
     rastro[l] = { x: crudo[0].x, y: crudo[0].y, t: ahora };
-    const p = estable('mano' + l, crudo, ahora);
+    const p = tapada[l] ? crudo : estable('mano' + l, crudo, ahora);
+    if (!tapada[l]) manoVista[l] = { p, t: ahora, hasta: ahora + 1200 };
     for (const dedo of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]]) trazo(p, dedo);
     // tamaño de referencia estable aunque la mano apunte a la camara
     const talla = Math.max(dist(p[0], p[9]), dist(p[5], p[17]) * 1.4, anchoCuerpo * .22) || 1;
@@ -240,7 +261,7 @@ function cuadro() {
   // si un brazo se pierde un instante, mantener la ultima postura
   brazos.forEach((br, l) => {
     if (br) ultimoBrazo[l] = { br, t: ahora };
-    else if (ultimoBrazo[l] && ahora - ultimoBrazo[l].t < 900) brazos[l] = ultimoBrazo[l].br;
+    else if (ultimoBrazo[l] && ahora - ultimoBrazo[l].t < 2000) brazos[l] = ultimoBrazo[l].br;
   });
   estado(cuerpo ? 'Te veo ✔' : 'No veo a nadie');
 
