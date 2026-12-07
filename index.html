@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cámara - Juego Sombra</title>
+<style>
+body{margin:0;background:#4a2c6b;color:#fff;font-family:sans-serif;text-align:center}
+canvas{max-width:100%;max-height:75vh;background:#f2a45c}
+button{font-size:22px;padding:16px 32px;margin:12px;border:0;border-radius:12px}
+p{margin:8px}
+</style>
+<p id="enlace">Sin conectar con la PC</p>
+<p id="estado">Toca el botón y permite la cámara</p>
+<button id="iniciar">Iniciar cámara</button>
+<canvas id="vista"></canvas>
+<video id="video" playsinline muted style="display:none"></video>
+<script>
+const fallo = t => document.getElementById('estado').textContent = 'Error: ' + t;
+onerror = m => fallo(m);
+onunhandledrejection = e => fallo(e.reason?.message || e.reason);
+</script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="module">
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODELOS = 'https://storage.googleapis.com/mediapipe-models';
+const $ = id => document.getElementById(id);
+const estado = t => $('estado').textContent = t;
+const video = $('video'), vista = $('vista'), g = vista.getContext('2d');
+const clave = location.hash.slice(1);
+let conexion = null;
+let manosIA, cuerpoIA, anterior = 0, dir = 0, ultimoT = -1;
+
+const enlace = t => $('enlace').textContent = t;
+function conectar() {
+  if (!/^[0-9a-f]{10}$/.test(clave)) return enlace('Escanea el QR de la PC.');
+  enlace('Conectando con la PC...');
+  const peer = new Peer();
+  let reintento = false;
+  const otraVez = () => {
+    if (reintento) return;
+    reintento = true; conexion = null; enlace('Reconectando...');
+    setTimeout(() => { peer.destroy(); conectar(); }, 3000);
+  };
+  peer.on('open', () => {
+    const c = peer.connect('sombra-' + clave, { serialization: 'json' });
+    c.on('open', () => { conexion = c; enlace('Conectado con la PC ✔'); });
+    c.on('close', otraVez);
+    setTimeout(() => { if (!c.open) otraVez(); }, 10000);
+  });
+  peer.on('error', otraVez);
+}
+window.Peer ? conectar() : enlace('Sin internet.');
+
+$('iniciar').onclick = async () => {
+  $('iniciar').hidden = true;
+  try {
+    estado('Abriendo cámara...');
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } });
+    await video.play();
+    estado('Cargando (la primera vez tarda, necesita internet)...');
+    const { FilesetResolver, HandLandmarker, PoseLandmarker } = await import(CDN + '/vision_bundle.mjs');
+    const archivos = await FilesetResolver.forVisionTasks(CDN + '/wasm');
+    // si la GPU del cel no sirve, usa el procesador
+    const crear = async delegate => {
+    manosIA = await HandLandmarker.createFromOptions(archivos, {
+      baseOptions: { modelAssetPath: MODELOS + '/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate },
+      runningMode: 'VIDEO', numHands: 2 });
+    cuerpoIA = await PoseLandmarker.createFromOptions(archivos, {
+      baseOptions: { modelAssetPath: MODELOS + '/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', delegate },
+      runningMode: 'VIDEO', numPoses: 1 });
+    };
+    estado('Cargando detector (paso 2)...');
+    await crear('GPU').catch(() => crear('CPU'));
+    estado('Cámara lista, buscándote...');
+    navigator.wakeLock?.request('screen').catch(() => {});
+    cuadro();
+  } catch (e) {
+    estado('Error: ' + e.message);
+    $('iniciar').hidden = false;
+  }
+};
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+// puño = al menos 3 de los 4 dedos doblados
+const esPuno = p => [[8,6],[12,10],[16,14],[20,18]].filter(([punta, medio]) => dist(p[0], p[punta]) < dist(p[0], p[medio]) * 1.05).length >= 3;
+
+const redondo = n => Math.round(n * 100) / 100;
+const unidad = (a, b) => { const d = dist(a, b) || 1; return [redondo((b.x - a.x) / d), redondo((b.y - a.y) / d)]; };
+
+// Dibuja solo lineas (nunca tu imagen)
+function trazo(p, ids) {
+  g.beginPath(); ids.forEach((i, n) => n ? g.lineTo(p[i].x, p[i].y) : g.moveTo(p[i].x, p[i].y)); g.stroke();
+}
+
+function cuadro() {
+  requestAnimationFrame(cuadro);
+  if (video.currentTime === ultimoT || !video.videoWidth) return;
+  ultimoT = video.currentTime;
+  const ahora = performance.now();
+  const w = 320, h = Math.round(w * video.videoHeight / video.videoWidth);
+  if (vista.width !== w || vista.height !== h) { vista.width = w; vista.height = h; }
+  const espejo = q => ({ x: (1 - q.x) * w, y: q.y * h, v: q.visibility });
+  g.clearRect(0, 0, w, h);
+  g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 6;
+
+  let cuerpo = null;
+  cuerpoIA.detectForVideo(video, ahora, r => { if (r.landmarks[0]) cuerpo = r.landmarks[0].map(espejo); });
+
+  // brazos[0] = izquierdo, brazos[1] = derecho
+  const brazos = [null, null];
+  let cabeza = 0;
+  if (cuerpo) {
+    [[11,13,15], [12,14,16]].forEach(([hombro, codo, muneca], l) => {
+      if (cuerpo[codo].v > .4) brazos[l] = { a: unidad(cuerpo[hombro], cuerpo[codo]), b: unidad(cuerpo[codo], cuerpo[muneca]), mano: null };
+    });
+    trazo(cuerpo, [15,13,11,12,14,16]);
+    cabeza = redondo(Math.atan2(cuerpo[7].y - cuerpo[8].y, Math.abs(cuerpo[7].x - cuerpo[8].x)) * (cuerpo[7].x < cuerpo[8].x ? -1 : 1));
+  }
+
+  let izq = false, der = false;
+  g.lineWidth = 4;
+  for (const mano of manosIA.detectForVideo(video, ahora).landmarks) {
+    const p = mano.map(espejo);
+    for (const dedo of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]]) trazo(p, dedo);
+    const l = cuerpo
+      ? (dist(p[0], cuerpo[15]) < dist(p[0], cuerpo[16]) ? 0 : 1)
+      : (p[9].x < w / 2 ? 0 : 1);
+    if (esPuno(p)) l ? der = true : izq = true;
+    const palma = dist(p[0], p[9]) || 1;
+    brazos[l] ||= { a: [l ? .4 : -.4, .92], b: [0, -1], mano: null };
+    brazos[l].mano = p.map(q => [redondo((q.x - p[0].x) / palma), redondo((q.y - p[0].y) / palma)]);
+  }
+  const lectura = der - izq;
+  if (lectura === anterior) dir = lectura; // dos cuadros iguales para evitar falsos
+  anterior = lectura;
+  estado(dir > 0 ? 'Caminando a la derecha ➡' : dir < 0 ? '⬅ Caminando a la izquierda' : 'Quieto (cierra un puño para caminar)');
+
+  // no acumular mensajes si la red va lenta
+  if (conexion?.open && conexion.dataChannel.bufferedAmount < 16000) conexion.send({ dir, brazos, cabeza });
+}
+</script>
+</html>
