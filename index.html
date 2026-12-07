@@ -87,7 +87,7 @@ $('iniciar').onclick = async () => {
     const crear = async delegate => {
     manosIA = await HandLandmarker.createFromOptions(archivos, {
       baseOptions: { modelAssetPath: MODELOS + '/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate },
-      runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .6, minHandPresenceConfidence: .6 });
+      runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .55, minHandPresenceConfidence: .5, minTrackingConfidence: .4 });
     cuerpoIA = await PoseLandmarker.createFromOptions(archivos, {
       baseOptions: { modelAssetPath: MODELOS + '/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task', delegate },
       runningMode: 'VIDEO', numPoses: 1,
@@ -111,6 +111,16 @@ const unidad = (a, b) => { const d = dist(a, b) || 1; return [redondo((b.x - a.x
 
 // Filtro "One Euro": quieto = muy suave, movimiento rapido = sin retraso
 let ultimoCuerpo = null, vistoCuerpo = -1e9;
+let ultimaCabeza = { cabeza: 0, cara: [0, 0] }, poseCruda = null, lento = 0, turno = 0;
+const rastro = [null, null]; // ultima posicion de cada mano
+// si el codo no se ve, calcularlo a partir del hombro y la mano
+function codoEstimado(hombro, mano, tramo, l) {
+  const dx = mano.x - hombro.x, dy = mano.y - hombro.y, d = Math.hypot(dx, dy) || 1;
+  const alto = Math.sqrt(Math.max(0, tramo * tramo - d * d / 4));
+  let nx = -dy / d, ny = dx / d;
+  if (nx * (l ? 1 : -1) + ny * .5 < 0) { nx = -nx; ny = -ny; } // doblar hacia fuera y abajo
+  return { x: hombro.x + dx / 2 + nx * alto, y: hombro.y + dy / 2 + ny * alto };
+}
 const memoria = {}, ultimoBrazo = [null, null], ultimaMano = [null, null];
 const alfa = (corte, dt) => 1 / (1 + 1 / (2 * Math.PI * corte * dt));
 function estable(nombre, puntos, t) {
@@ -145,8 +155,11 @@ function cuadro() {
   g.clearRect(0, 0, w, h);
   g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 6;
 
-  let cuerpo = null;
-  cuerpoIA.detectForVideo(video, ahora, r => { if (r.landmarks[0]) cuerpo = r.landmarks[0].map(espejo); });
+  if (lento < 70 || ++turno % 2 || !poseCruda) {
+    poseCruda = null;
+    cuerpoIA.detectForVideo(video, ahora, r => { if (r.landmarks[0]) poseCruda = r.landmarks[0].map(q => ({ ...q })); });
+  }
+  let cuerpo = poseCruda?.map(espejo) ?? null;
   // para empezar a verte exige hombros claros; ya viendote, aguanta que los tapes con las manos
   const minimo = ahora - vistoCuerpo < 1200 ? .2 : .65;
   if (cuerpo && (cuerpo[11].v < minimo || cuerpo[12].v < minimo)) cuerpo = null;
@@ -171,6 +184,9 @@ function cuadro() {
     g.beginPath(); g.moveTo(pecho.x, h); g.lineTo(pecho.x, pecho.y); g.lineTo(nariz.x, nariz.y); g.stroke();
     g.fillStyle = '#000'; g.beginPath(); g.arc(nariz.x, nariz.y, ancho * .22, 0, 7); g.fill();
     cabeza = redondo(Math.atan2(cuerpo[7].y - cuerpo[8].y, Math.abs(cuerpo[7].x - cuerpo[8].x)) * (cuerpo[7].x < cuerpo[8].x ? -1 : 1));
+    // si las manos tapan la cara, conservar la ultima posicion
+    if (nariz.v < .6) ({ cabeza, cara: caraXY } = ultimaCabeza);
+    else ultimaCabeza = { cabeza, cara: caraXY };
   }
 
   g.lineWidth = 4;
@@ -179,7 +195,8 @@ function cuadro() {
   // descartar manos falsas: lejos de las dos muñecas del cuerpo
   if (cuerpo && !guardado) manos = manos.filter(m => [15, 16].some(i => cuerpo[i].v < .6 || dist(m[0], cuerpo[i]) < anchoCuerpo * 1.1));
   // repartir: cada mano va a un solo brazo, nunca las dos al mismo
-  const costo = (m, l) => cuerpo ? dist(m[0], cuerpo[15 + l]) : (l ? w - m[0].x : m[0].x);
+  const costo = (m, l) => rastro[l] && ahora - rastro[l].t < 400 ? dist(m[0], rastro[l])
+    : cuerpo ? dist(m[0], cuerpo[15 + l]) : (l ? w - m[0].x : m[0].x);
   const reparto = [null, null];
   if (manos.length > 1) {
     const [a, b] = manos, derecho = costo(a, 0) + costo(b, 1) <= costo(a, 1) + costo(b, 0);
@@ -188,6 +205,7 @@ function cuadro() {
 
   reparto.forEach((crudo, l) => {
     if (!crudo) return;
+    rastro[l] = { x: crudo[0].x, y: crudo[0].y, t: ahora };
     const p = estable('mano' + l, crudo, ahora);
     for (const dedo of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]]) trazo(p, dedo);
     // tamaño de referencia estable aunque la mano apunte a la camara
@@ -199,11 +217,16 @@ function cuadro() {
     ultimaMano[l] = { forma, t: ahora };
     brazos[l] ||= { a: [l ? .4 : -.4, .92], b: [0, -1], mano: null };
     // el antebrazo apunta a la mano real, mas precisa que la muñeca del cuerpo
-    if (cuerpo && cuerpo[13 + l].v > .5) brazos[l].b = unidad(cuerpo[13 + l], p[0]);
+    if (cuerpo) {
+      const hombro = cuerpo[11 + l];
+      const codo = cuerpo[13 + l].v > .5 ? cuerpo[13 + l] : codoEstimado(hombro, p[0], anchoCuerpo * .8, l);
+      brazos[l].a = unidad(hombro, codo);
+      brazos[l].b = unidad(codo, p[0]);
+    }
   });
   // si los dedos se pierden un instante, conservar la ultima forma
   brazos.forEach((br, l) => {
-    if (br && ultimaMano[l] && ahora - ultimaMano[l].t < 350) br.mano = ultimaMano[l].forma;
+    if (br && ultimaMano[l] && ahora - ultimaMano[l].t < 600) br.mano = ultimaMano[l].forma;
   });
   // si un brazo se pierde un instante, mantener la ultima postura
   brazos.forEach((br, l) => {
@@ -211,6 +234,8 @@ function cuadro() {
     else if (ultimoBrazo[l] && ahora - ultimoBrazo[l].t < 900) brazos[l] = ultimoBrazo[l].br;
   });
   estado(cuerpo ? 'Te veo ✔' : 'No veo a nadie');
+
+  lento += (performance.now() - ahora - lento) * .1;
 
   // no acumular mensajes si la red va lenta
   if (conexion?.open && conexion.dataChannel.bufferedAmount < 16000) conexion.send({ brazos, cabeza, cara: caraXY });
