@@ -197,8 +197,6 @@ function cuadro() {
       if (cuerpo[codo].v > .5) brazos[l] = { a: unidad(cuerpo[hombro], cuerpo[codo]), b: unidad(cuerpo[codo], cuerpo[muneca]), mano: null };
     });
     // dibujar solo las partes que de verdad se ven
-    trazo(cuerpo, [11,12]);
-    for (const [a, b] of [[11,13],[13,15],[12,14],[14,16]]) if (cuerpo[a].v > .5 && cuerpo[b].v > .5) trazo(cuerpo, [a, b]);
     // cabeza: posicion de la nariz respecto a los hombros (0,0 = centrada y derecha)
     const nariz = cuerpo[0], pecho = { x: (cuerpo[11].x + cuerpo[12].x) / 2, y: (cuerpo[11].y + cuerpo[12].y) / 2 };
     const ancho = dist(cuerpo[11], cuerpo[12]) || 1;
@@ -207,8 +205,7 @@ function cuadro() {
       cerca = redondo(ancho / (referencia.suma / referencia.n));
     }
     caraXY = [redondo((nariz.x - pecho.x) / ancho), redondo((nariz.y - pecho.y) / ancho + .65)];
-    g.beginPath(); g.moveTo(pecho.x, h * 1.12); g.lineTo(pecho.x, pecho.y); g.lineTo(nariz.x, nariz.y); g.stroke();
-    g.fillStyle = '#000'; g.beginPath(); g.arc(nariz.x, nariz.y, ancho * .22, 0, 7); g.fill();
+        g.fillStyle = '#000'; g.beginPath(); g.arc(nariz.x, nariz.y, ancho * .22, 0, 7); g.fill();
     cabeza = redondo(Math.atan2(cuerpo[7].y - cuerpo[8].y, Math.abs(cuerpo[7].x - cuerpo[8].x)) * (cuerpo[7].x < cuerpo[8].x ? -1 : 1));
     // si las manos tapan la cara, conservar la ultima posicion
     if (nariz.v < .6) ({ cabeza, cara: caraXY } = ultimaCabeza);
