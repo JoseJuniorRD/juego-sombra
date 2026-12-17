@@ -165,8 +165,9 @@ function cuadro() {
   const espejo = q => ({ x: (1 - q.x) * w, y: q.y * h, v: q.visibility });
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, w, h);
-  g.setTransform(1, 0, 0, 1, 0, -h * .12); // dibujar el stickman un poco mas arriba
-  g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 6;
+  if (LOCAL) { g.save(); g.translate(w, 0); g.scale(-1, 1); g.drawImage(video, 0, 0, w, h); g.restore(); }
+  g.setTransform(1, 0, 0, 1, 0, LOCAL ? 0 : -h * .12); // dibujar el stickman un poco mas arriba
+  g.strokeStyle = LOCAL ? '#39ff88' : '#000'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 6;
 
   if (lento < 70 || ++turno % 2 || !poseCruda) {
     poseCruda = null;
@@ -205,7 +206,7 @@ function cuadro() {
       cerca = redondo(ancho / (referencia.suma / referencia.n));
     }
     caraXY = [redondo((nariz.x - pecho.x) / ancho), redondo((nariz.y - pecho.y) / ancho + .65)];
-        g.fillStyle = '#000'; g.beginPath(); g.arc(nariz.x, nariz.y, ancho * .22, 0, 7); g.fill();
+        g.fillStyle = LOCAL ? 'rgba(57,255,136,.55)' : '#000'; g.beginPath(); g.arc(nariz.x, nariz.y, ancho * .22, 0, 7); g.fill();
     cabeza = redondo(Math.atan2(cuerpo[7].y - cuerpo[8].y, Math.abs(cuerpo[7].x - cuerpo[8].x)) * (cuerpo[7].x < cuerpo[8].x ? -1 : 1));
     // si las manos tapan la cara, conservar la ultima posicion
     if (nariz.v < .6) ({ cabeza, cara: caraXY } = ultimaCabeza);
@@ -250,6 +251,8 @@ function cuadro() {
     });
     ultimaMano[l] = { forma, t: ahora };
     brazos[l] ||= { a: [l ? .4 : -.4, .92], b: [0, -1], mano: null };
+    const cx0 = cuerpo ? (cuerpo[11].x + cuerpo[12].x) / 2 : w / 2, cy0 = cuerpo ? (cuerpo[11].y + cuerpo[12].y) / 2 : h * .6, esc = anchoCuerpo || w * .3;
+    brazos[l].pos = [redondo((p[0].x - cx0) / esc), redondo((p[0].y - cy0) / esc)];
     // el antebrazo apunta a la mano real, mas precisa que la muñeca del cuerpo
     if (cuerpo) {
       const hombro = cuerpo[11 + l];
